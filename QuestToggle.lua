@@ -287,6 +287,8 @@ end
 
 -- The game's own sound, played when an objective of a tracked quest goes
 -- from unfinished to finished (seen between two quest log updates).
+local CLICK_SOUND = (SOUNDKIT and SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON) or 856
+local function Click() PlaySound(CLICK_SOUND, "Master") end
 local OBJECTIVE_SOUND = (SOUNDKIT and SOUNDKIT.UI_QUEST_ROLLING_FORWARD_01) or 43936
 local objectives = {}   -- questID -> { [objectiveIndex] = finished }
 
@@ -405,6 +407,7 @@ local function MakeSortButton()
 	end
 	b:RegisterForClicks("LeftButtonUp")
 	b:SetScript("OnClick", function(self)
+		Click()
 		GameTooltip:Hide()
 		ShowMenu(self)
 	end)
@@ -430,6 +433,7 @@ local function AttachHeaderButton(header)
 		b:SetPoint("RIGHT", header, "RIGHT", -28, 0)
 		b:SetFrameLevel(header:GetFrameLevel() + 5)
 		b:SetScript("OnClick", function(self)
+			Click()
 			local h = self:GetParent()
 			local title = h.ButtonText and h.ButtonText:GetText() or h.Text and h.Text:GetText()
 			ToggleIDs(QuestIDs(h.questLogIndex, title, true), title or "category")
@@ -466,7 +470,10 @@ local function AttachMap()
 	b:SetFrameStrata("HIGH")
 	b:SetFrameLevel(parent:GetFrameLevel() + 50)
 	b:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", -30, 12)
-	b:SetScript("OnClick", QuestToggle_Toggle)
+	b:SetScript("OnClick", function(...)
+		Click()
+		QuestToggle_Toggle(...)
+	end)
 	b:SetScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
 		GameTooltip:SetText("Quest Toggle")
