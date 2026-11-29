@@ -188,6 +188,13 @@ local function MapOpen()
 	return WorldMapFrame and WorldMapFrame:IsShown() or false
 end
 
+local lowerCache = {}
+local function Lower(text)
+	local c = lowerCache[text]
+	if not c then c = strlower(text) lowerCache[text] = c end
+	return c
+end
+
 -- One snapshot of a watched quest: everything the comparators read
 local function Describe(id, order, log, playerZone, byDistance)
 	local entry = log[id]
@@ -196,8 +203,8 @@ local function Describe(id, order, log, playerZone, byDistance)
 	return {
 		questID = id,
 		order = order,
-		title = strlower((entry and entry.title) or C_QuestLog.GetTitleForQuestID(id) or ""),
-		zone = strlower(zone),
+		title = Lower((entry and entry.title) or C_QuestLog.GetTitleForQuestID(id) or ""),
+		zone = Lower(zone),
 		level = entry and (entry.level or entry.difficultyLevel) or 0,
 		inZone = (zone ~= "" and zone == playerZone) or (entry and entry.isOnMap) and true or false,
 		distance = byDistance and Distance(id) or huge,
@@ -352,15 +359,17 @@ local function ZoneFilter()
 	db.zoneHidden = hidden
 
 	local log = ScanLog()
-	local here, markers = HereNames(), HereMarkers()
+	local here, markers = HereNames()
 	-- true / false, or nil while the quest's zone is not known yet (the log is
 	-- empty right after a loading screen): then the quest is left as it is
 	local function InZone(id)
 		if not db.zoneOnly or db.pinned[id] then return true end   -- (pinned quests are never hidden)
-		if markers[id] or (log[id] and log[id].isOnMap) then return true end
 		local zone = zoneCache[id]
-		if not zone then return nil end
-		return here[zone] and true or false
+		if zone and here[zone] then return true end
+		if log[id] and log[id].isOnMap then return true end
+		markers = markers or HereMarkers()   -- (only looked up when a quest isn't plainly here)
+		if markers[id] then return true end
+		return zone and false or nil
 	end
 
 	local out = {}
@@ -497,15 +506,8 @@ function ns.SetOption(key, value)
 end
 
 frame:SetScript("OnEvent", function(_, event)
-	if event == "QUEST_LOG_UPDATE" then
-		if db.objectiveSound then ScanObjectives() end
-		RequestSync()
-	elseif event == "SUPER_TRACKING_CHANGED" or event == "SUPER_TRACKED_QUEST_CHANGED" then
-		-- (focusing or unfocusing is a new situation; the drops caused by our own re-sort are not)
-		RequestSync()
-	else
-		RequestSync()
-	end
+	if event == "QUEST_LOG_UPDATE" and db.objectiveSound then ScanObjectives() end
+	RequestSync()
 end)
 
 ---------------------------------------------------------------------------
@@ -606,16 +608,19 @@ end
 local function MakePinButton(parent)
 	local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
 	b:SetSize(18, 18)
-	b:SetText("P")
+	b.icon = b:CreateTexture(nil, "OVERLAY")
+	b.icon:SetTexture("Interface\\AddOns\\QuestToggle\\Pin")
+	b.icon:SetPoint("CENTER")
 	b:SetFrameLevel(parent:GetFrameLevel() + 5)
 	b:SetScript("OnLeave", GameTooltip_Hide)
 	return b
 end
 
--- Gold "P" while pinned
+-- Gold pin while pinned, grey otherwise
 local function PaintPin(b, pinned)
-	local fs = b:GetFontString()
-	if fs then fs:SetTextColor(1, pinned and 0.82 or 1, pinned and 0 or 1) end
+	local w, h = b:GetSize()
+	b.icon:SetSize(w - 6, h - 6)
+	if pinned then b.icon:SetVertexColor(1, 0.82, 0) else b.icon:SetVertexColor(0.75, 0.75, 0.75) end
 	b.pinned = pinned
 end
 
@@ -632,7 +637,7 @@ local function RowQuestID(row)
 	return info and info.questID
 end
 
--- "P" on a quest row of the map's quest log
+-- Pin button on a quest row of the map's quest log
 -- The row's tracking checkbox: found by its key name (the row's own layout isn't known here)
 local function TrackingCheckbox(row)
 	if row.QuestToggleCheck then return row.QuestToggleCheck end
@@ -675,7 +680,7 @@ local function AttachRowPin(row)
 	PaintPin(b, id ~= nil and db.pinned[id] == true)
 end
 
--- Objective tracker: a pinned quest shows a gold "P" left of its focus button; clicking it unpins
+-- Objective tracker: every quest shows a pin left of its focus button (gold when pinned); click to pin or unpin
 local function UpdateTrackerPins()
 	local module = QuestObjectiveTracker
 	if not (module and module.usedBlocks) then return end
@@ -684,7 +689,7 @@ local function UpdateTrackerPins()
 			local id = type(block) == "table" and (block.id or block.questID)
 			local poi = id and block.poiButton
 			local pin = block.QuestTogglePin
-			if id and poi and db.pinned[id] then
+			if id and poi then
 				if not pin then
 					pin = MakePinButton(block)
 					pin:SetSize(16, 16)
@@ -692,17 +697,22 @@ local function UpdateTrackerPins()
 						Click()
 						local qid = self:GetParent().id or self:GetParent().questID
 						if qid then
-							SetPinned(qid, false)
+							SetPinned(qid, not db.pinned[qid])
 							PinChanged()
 						end
 					end)
-					pin:SetScript("OnEnter", function(self) PinTip(self, "Click to unpin this quest.") end)
+					pin:SetScript("OnEnter", function(self)
+						PinTip(self, "Pinned quests are always tracked, even when you change zone, and are shown at the top.")
+					end)
 					block.QuestTogglePin = pin
 				end
-				pin:ClearAllPoints()
-				pin:SetPoint("RIGHT", poi, "LEFT", -2, 0)
+				if pin.anchor ~= poi then
+					pin.anchor = poi
+					pin:ClearAllPoints()
+					pin:SetPoint("RIGHT", poi, "LEFT", -2, 0)
+				end
 				pin:SetShown(poi:IsShown())
-				PaintPin(pin, true)
+				PaintPin(pin, db.pinned[id] == true)
 			elseif pin then
 				pin:Hide()
 			end
@@ -717,7 +727,7 @@ local function HookTracker()
 	hooksecurefunc(QuestObjectiveTracker, "Update", UpdateTrackerPins)
 end
 
--- "P" in the upper right corner of an open quest card (map details, quest popup)
+-- Pin button in the upper right corner of an open quest card (map details, quest popup)
 local function MapDetails()
 	local q = QuestMapFrame
 	return q and ((q.QuestsFrame and q.QuestsFrame.DetailsFrame) or q.DetailsFrame)
