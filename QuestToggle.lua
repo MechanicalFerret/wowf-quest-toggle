@@ -5,7 +5,7 @@
 --
 -- While no quest is tracked (or nothing needs watching) the noisy events are
 -- unregistered and the timers stopped: nothing runs until a watch is added.
-local ADDON = ...
+local ADDON, ns = ...
 
 local C_QuestLog, C_Timer, C_SuperTrack = C_QuestLog, C_Timer, C_SuperTrack
 local GetNumWatches = C_QuestLog.GetNumQuestWatches
@@ -28,6 +28,7 @@ local COMPLETED = {
 	{ id = "top",    text = "Completed at top" },
 	{ id = "bottom", text = "Completed at bottom" },
 }
+ns.SORTS, ns.COMPLETED = SORTS, COMPLETED
 local DEFAULTS = {
 	sort = "zone",
 	sortCompleted = "none",
@@ -406,6 +407,16 @@ local function Changed()
 	tried = nil
 	Evaluate()
 	RequestSync()
+	if ns.RefreshOptions then ns.RefreshOptions() end   -- (keeps the options panel in step with the menu)
+end
+
+function ns.GetDB() return db end
+
+-- Every setting changes through here, from the sort menu or the options panel
+function ns.SetOption(key, value)
+	db[key] = value
+	if key == "zoneOnly" then ApplyZoneOnly() end
+	Changed()
 end
 
 frame:SetScript("OnEvent", function(_, event)
@@ -433,24 +444,24 @@ local function ShowMenu(owner)
 	MenuUtil.CreateContextMenu(owner or UIParent, function(_, root)
 		root:CreateTitle("Sort Quests")
 		for _, s in ipairs(SORTS) do
-			root:CreateRadio(s.text, function() return db.sort == s.id end, function() db.sort = s.id Changed() end)
+			root:CreateRadio(s.text, function() return db.sort == s.id end, function() ns.SetOption("sort", s.id) end)
 		end
 		root:CreateDivider()
 		root:CreateTitle("Completed quests")
 		for _, c in ipairs(COMPLETED) do
 			root:CreateRadio(c.text, function() return db.sortCompleted == c.id end,
-				function() db.sortCompleted = c.id Changed() end)
+				function() ns.SetOption("sortCompleted", c.id) end)
 		end
 		root:CreateDivider()
 		root:CreateCheckbox("Current zone first", function() return db.currentZoneFirst end,
-			function() db.currentZoneFirst = not db.currentZoneFirst Changed() end)
+			function() ns.SetOption("currentZoneFirst", not db.currentZoneFirst) end)
 		root:CreateCheckbox("Focused quest first", function() return db.focusFirst end,
-			function() db.focusFirst = not db.focusFirst Changed() end)
+			function() ns.SetOption("focusFirst", not db.focusFirst) end)
 		root:CreateDivider()
 		root:CreateCheckbox("Only Show Current Zone", function() return db.zoneOnly end,
-			function() db.zoneOnly = not db.zoneOnly ApplyZoneOnly() Changed() end)
+			function() ns.SetOption("zoneOnly", not db.zoneOnly) end)
 		root:CreateCheckbox("Objective complete sound", function() return db.objectiveSound end,
-			function() db.objectiveSound = not db.objectiveSound Changed() end)
+			function() ns.SetOption("objectiveSound", not db.objectiveSound) end)
 	end)
 end
 
@@ -573,6 +584,7 @@ boot:SetScript("OnEvent", function(self, event)
 			end
 			if db.sort == "distance" then db.sort = "zone" end
 		end
+		ns.BuildOptions()
 	end
 	if event == "PLAYER_ENTERING_WORLD" then
 		ApplyZoneOnly()
@@ -593,11 +605,12 @@ SlashCmdList["QUESTTOGGLE"] = function(msg)
 	msg = strlower(strtrim(msg or ""))
 	local id = SLASH_IDS[msg]
 	if id then
-		db.sort = id
-		Changed()
+		ns.SetOption("sort", id)
 		Print("sort: " .. id)
 	elseif msg == "sort" then
 		ShowMenu(sortButton or UIParent)
+	elseif msg == "options" then
+		ns.OpenOptions()
 	elseif msg == "now" then
 		tried = nil
 		Sync()

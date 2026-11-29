@@ -20,6 +20,7 @@ A small **S** button on the Quests header of the objective tracker opens the sor
 - **Completed quests:** keep in place, at the top, or at the bottom.
 - **Current zone first** (zone sort) and **Focused quest first**.
 - **Only Show Current Zone:** untracks quests from other zones and tracks them again when you enter their zone or turn the option off. While it is on, any quest tracked outside its zone is hidden the same way.
+- Every setting is also in the addon's options panel (Game Menu > Options > AddOns > Quest Toggle, or `/qt options`), kept in sync with the menu.
 - Shortcuts: `/qt zone|level|levelreversed|title|distance|off`, and `/qt now` to re-sort immediately.
 - Not done during combat, or while the world map is open (re-sorted afterwards). A quest never seen under a zone header sorts last in a zone sort.
 
