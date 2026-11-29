@@ -2,7 +2,16 @@
 
 > **Credit:** the sorting and objective-sound features were inspired by and referenced from **Improved Forever: Quest Tracker**, the quest sorting module of [Improved Forever](https://github.com/markgravity/ImprovedForever) by markg ([Quest Tracker on CurseForge](https://www.curseforge.com/projects/1736883)). The sound is the game's own (`UI_QUEST_ROLLING_FORWARD_01`), which Improved Forever also plays. No code was copied; Quest Toggle is written from scratch and works standalone. Thank you to markg for the original idea.
 
-Quest Toggle is made for World of Warcraft Forever. It does three things.
+Quest Toggle is made for World of Warcraft Forever. It does four things.
+
+## Pin
+
+A small **P** button sits on every quest in the map's quest log. A pinned quest (gold P) is:
+
+- always tracked, even after you change zone (Only Show Current Zone never hides it, and Toggle All and the zone T buttons leave it tracked),
+- shown at the top of the tracker, below the focused quest.
+
+Pinned quests also show a gold P left of their focus button in the objective tracker (click it to unpin). Click P again to unpin, or use **Unpin all quests** in the sort menu. Pins are saved and dropped when the quest leaves your log.
 
 ## Track / untrack
 
@@ -18,7 +27,8 @@ A small **S** button on the Quests header of the objective tracker opens the sor
 
 - **Sort:** Off, by Zone, by Level, by Level (reversed), by Title, by Distance.
 - **Completed quests:** keep in place, at the top, or at the bottom.
-- **Current zone first** (zone sort) and **Focused quest first**.
+- **Current zone first** (zone sort).
+- The order is always: your focused quest, then pinned quests, then the other tracked quests. Completed quests and the sort apply within the pinned and the other group.
 - **Only Show Current Zone:** untracks quests from other zones and tracks them again when you enter their zone or turn the option off. While it is on, any quest tracked outside its zone is hidden the same way.
 - Every setting is also in the addon's options panel (Game Menu > Options > AddOns > Quest Toggle, or `/qt options`), kept in sync with the menu.
 - Shortcuts: `/qt zone|level|levelreversed|title|distance|off`, and `/qt now` to re-sort immediately.
@@ -30,7 +40,7 @@ Plays the game's own quest sound when an objective of a tracked quest is finishe
 
 ## Performance
 
-While no quest is tracked (or sorting and the sound are both off), the quest log, zone and focus events and the distance timer are all unregistered or stopped. Nothing runs until a quest is tracked again. Only Show Current Zone adds a zone-change listener, and only while it is on.
+While no quest is tracked (or only one is and the sound is off), the quest log, zone and focus events and the distance timer are all unregistered or stopped. Nothing runs until a quest is tracked again. Only Show Current Zone adds a zone-change listener, and only while it is on.
 
 Settings are saved in `QuestToggleDB`.
 

@@ -21,7 +21,6 @@ local TIPS = {
 	["Sort"] = "How tracked quests are ordered in the objective tracker.",
 	["Completed quests"] = "Where finished quests sit in the tracker.",
 	["Current zone first"] = "With the zone sort, quests in the zone you are in come first.",
-	["Focused quest first"] = "Keeps the quest you are focused on at the top.",
 	["Only Show Current Zone"] = "Untracks quests from other zones and tracks them again when you enter their zone or turn this off.",
 	["Objective complete sound"] = "Plays the game's quest sound when an objective of a tracked quest is finished.",
 }
@@ -126,13 +125,12 @@ function ns.BuildOptions()
 	Dropdown(panel, "Sort", 16, -96, "sort", ns.SORTS)
 	Dropdown(panel, "Completed quests", 16, -128, "sortCompleted", ns.COMPLETED)
 	Checkbox(panel, "Current zone first", 16, -160, "currentZoneFirst")
-	Checkbox(panel, "Focused quest first", 16, -190, "focusFirst")
 
-	Header(panel, "Tracking", 16, -240)
-	Checkbox(panel, "Only Show Current Zone", 16, -272, "zoneOnly")
+	Header(panel, "Tracking", 16, -210)
+	Checkbox(panel, "Only Show Current Zone", 16, -242, "zoneOnly")
 
-	Header(panel, "Sound", 16, -322)
-	Checkbox(panel, "Objective complete sound", 16, -354, "objectiveSound")
+	Header(panel, "Sound", 16, -292)
+	Checkbox(panel, "Objective complete sound", 16, -324, "objectiveSound")
 
 	-- The settings window can show the panel without a usable OnShow, so sync on
 	-- every hook it offers and once up front.

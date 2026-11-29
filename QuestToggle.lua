@@ -33,12 +33,11 @@ local DEFAULTS = {
 	sort = "zone",
 	sortCompleted = "none",
 	currentZoneFirst = true,
-	focusFirst = true,
 	zoneOnly = false,
 	objectiveSound = true,
 }
 
-local db = {}   -- (the saved settings once logged in)
+local db = { pinned = {} }   -- (the saved settings once logged in)
 
 local function Print(msg)
 	DEFAULT_CHAT_FRAME:AddMessage("|cff33ff99Quest Toggle:|r " .. msg)
@@ -84,7 +83,9 @@ local function ToggleIDs(ids, label)
 		if C_QuestLog.GetQuestWatchType(id) ~= nil then watched[#watched + 1] = id end
 	end
 	if #watched > 0 then
-		for _, id in ipairs(watched) do C_QuestLog.RemoveQuestWatch(id) end
+		for _, id in ipairs(watched) do
+			if not db.pinned[id] then C_QuestLog.RemoveQuestWatch(id) end   -- (pinned quests stay tracked)
+		end
 		Print(label .. " untracked.")
 		return
 	end
@@ -134,40 +135,48 @@ local function Distance(questID)
 	return (sq and onContinent) and sq or huge
 end
 
+-- Order: the focused quest, then pinned quests, then the other tracked quests.
+-- Within the pinned and the other group, completed quests and the chosen sort apply.
+-- Comparators return a negative, zero or positive number.
+local function Compare(a, b) return a < b and -1 or a > b and 1 or 0 end
+
 local function ByTitle(a, b)
-	if a.title ~= b.title then return a.title < b.title end
-	return a.questID < b.questID
+	local c = Compare(a.title, b.title)
+	return c ~= 0 and c or Compare(a.questID, b.questID)
 end
 
 local COMPARATORS = {
 	zone = function(a, b)
-		if db.currentZoneFirst and a.inZone ~= b.inZone then return a.inZone end
+		if db.currentZoneFirst and a.inZone ~= b.inZone then return a.inZone and -1 or 1 end
 		if a.zone ~= b.zone then
 			-- (quests with no known zone last)
-			if a.zone == "" then return false end
-			if b.zone == "" then return true end
-			return a.zone < b.zone
+			if a.zone == "" then return 1 end
+			if b.zone == "" then return -1 end
+			return Compare(a.zone, b.zone)
 		end
-		if a.level ~= b.level then return a.level < b.level end
-		return ByTitle(a, b)
+		local c = Compare(a.level, b.level)
+		return c ~= 0 and c or ByTitle(a, b)
 	end,
 	level = function(a, b)
-		if a.level ~= b.level then return a.level < b.level end
-		return ByTitle(a, b)
+		local c = Compare(a.level, b.level)
+		return c ~= 0 and c or ByTitle(a, b)
 	end,
 	levelReversed = function(a, b)
-		if a.level ~= b.level then return a.level > b.level end
-		return ByTitle(a, b)
+		local c = Compare(b.level, a.level)
+		return c ~= 0 and c or ByTitle(a, b)
 	end,
 	title = ByTitle,
 	distance = function(a, b)
-		if a.distance ~= b.distance then return a.distance < b.distance end
-		return ByTitle(a, b)
+		local c = Compare(a.distance, b.distance)
+		return c ~= 0 and c or ByTitle(a, b)
 	end,
 }
 
-local function SortActive()
-	return db.sort ~= "none" or db.sortCompleted ~= "none" or db.focusFirst
+-- Whether the quest is in the log at all (unlike the log index, true under a collapsed
+-- header). Without the API nothing is treated as gone.
+local function OnQuest(id)
+	if C_QuestLog.IsOnQuest then return C_QuestLog.IsOnQuest(id) and true or false end
+	return true
 end
 
 local function FocusedQuestID()
@@ -179,23 +188,46 @@ local function MapOpen()
 	return WorldMapFrame and WorldMapFrame:IsShown() or false
 end
 
-local tried, waitingForMap
+-- One snapshot of a watched quest: everything the comparators read
+local function Describe(id, order, log, playerZone, byDistance)
+	local entry = log[id]
+	local zone = zoneCache[id] or ""
+	local done = C_QuestLog.IsComplete(id) or (C_QuestLog.ReadyForTurnIn and C_QuestLog.ReadyForTurnIn(id))
+	return {
+		questID = id,
+		order = order,
+		title = strlower((entry and entry.title) or C_QuestLog.GetTitleForQuestID(id) or ""),
+		zone = strlower(zone),
+		level = entry and (entry.level or entry.difficultyLevel) or 0,
+		inZone = (zone ~= "" and zone == playerZone) or (entry and entry.isOnMap) and true or false,
+		distance = byDistance and Distance(id) or huge,
+		completed = done and true or false,
+		pinned = db.pinned[id] and true or false,
+	}
+end
 
-local function Sync()
-	if not SortActive() or GetNumWatches() < 2 then return end
-	if InCombatLockdown() then return end   -- (PLAYER_REGEN_ENABLED retries)
-	-- Each watch change fires QUEST_WATCH_LIST_CHANGED and an open map
-	-- rebuilds its whole quest log on each: wait until it closes.
-	if MapOpen() then
-		if not waitingForMap then
-			waitingForMap = C_Timer.NewTicker(0.25, function(t)
-				if MapOpen() then return end
-				t:Cancel()
-				waitingForMap = nil
-				Sync()
-			end)
-		end
+local lastKey, lastTime = nil, 0   -- the last order applied: an order the game doesn't take isn't retried at once
+local waitingForMap
+
+local function Sync(now)
+	if GetNumWatches() < 2 or InCombatLockdown() then return end   -- (PLAYER_REGEN_ENABLED retries)
+	-- Each watch change fires QUEST_WATCH_LIST_CHANGED and an open map rebuilds its
+	-- whole quest log on each: wait until it closes (unless a pin asks for it now).
+	if MapOpen() and not now then
+		waitingForMap = waitingForMap or C_Timer.NewTicker(0.25, function(t)
+			if MapOpen() then return end
+			t:Cancel()
+			waitingForMap = nil
+			Sync()
+		end)
 		return
+	end
+
+	-- Pins of quests that left the log go (not while the log is still empty after a loading screen)
+	if C_QuestLog.GetNumQuestLogEntries() > 0 then
+		for id in pairs(db.pinned) do
+			if not OnQuest(id) then db.pinned[id] = nil end
+		end
 	end
 
 	local log, playerZone = ScanLog(), GetRealZoneText() or ""
@@ -204,38 +236,24 @@ local function Sync()
 	for i = 1, GetNumWatches() do
 		local id = WatchIDAt(i)
 		if id then
-			local n = #current + 1
-			current[n] = id
-			local entry = log[id]
-			local zone = zoneCache[id] or ""
-			local done = C_QuestLog.IsComplete(id) or (C_QuestLog.ReadyForTurnIn and C_QuestLog.ReadyForTurnIn(id))
-			described[n] = {
-				questID = id,
-				order = n,
-				title = strlower((entry and entry.title) or C_QuestLog.GetTitleForQuestID(id) or ""),
-				zone = strlower(zone),
-				level = entry and (entry.level or entry.difficultyLevel) or 0,
-				inZone = (zone ~= "" and zone == playerZone) or (entry and entry.isOnMap) and true or false,
-				distance = byDistance and Distance(id) or huge,
-				completed = done and true or false,
-			}
+			current[#current + 1] = id
+			described[#described + 1] = Describe(id, #current, log, playerZone, byDistance)
 		end
 	end
 
-	local cmp = COMPARATORS[db.sort]
-	local focused = db.focusFirst and FocusedQuestID()
-	local completedMode = db.sortCompleted
+	local focused = FocusedQuestID()
+	local cmp, completedMode = COMPARATORS[db.sort], db.sortCompleted
+	for _, d in ipairs(described) do
+		d.tier = (d.questID == focused) and 1 or d.pinned and 2 or 3
+	end
 	tsort(described, function(a, b)
-		if focused and (a.questID == focused) ~= (b.questID == focused) then
-			return a.questID == focused
-		end
+		if a.tier ~= b.tier then return a.tier < b.tier end
 		if completedMode ~= "none" and a.completed ~= b.completed then
-			if completedMode == "top" then return a.completed end
-			return b.completed
+			return a.completed == (completedMode == "top")
 		end
 		if cmp then
-			local ab = cmp(a, b)
-			if ab ~= cmp(b, a) then return ab end
+			local c = cmp(a, b)
+			if c ~= 0 then return c < 0 end
 		end
 		return a.order < b.order   -- (stable)
 	end)
@@ -243,16 +261,15 @@ local function Sync()
 	local target = {}
 	for i, d in ipairs(described) do target[i] = d.questID end
 
-	-- Only from the last quest out of place up
+	-- Re-add from the last quest out of place up (a new watch goes to the top of the list)
 	local last
 	for i = #target, 1, -1 do
 		if current[i] ~= target[i] then last = i break end
 	end
-	if not last then tried = nil return end
-	-- An order the game didn't take isn't tried again (no loop)
-	local key = concat(target, ",")
-	if key == tried then return end
-	tried = key
+	if not last then return end
+	local key, t = concat(target, ","), GetTime()
+	if key == lastKey and t - lastTime < 2 then return end
+	lastKey, lastTime = key, t
 
 	for i = last, 1, -1 do
 		local id = target[i]
@@ -264,7 +281,7 @@ local function Sync()
 	-- The game drops the focus of a quest whose watch is removed: restore it
 	if focused then
 		local function Refocus()
-			if not FocusedQuestID() and C_QuestLog.GetLogIndexForQuestID(focused) then
+			if not FocusedQuestID() and OnQuest(focused) then
 				C_SuperTrack.SetSuperTrackedQuestID(focused)
 			end
 		end
@@ -275,7 +292,7 @@ end
 
 local pending
 local function RequestSync()
-	if pending or GetNumWatches() < 2 or not SortActive() then return end
+	if pending or GetNumWatches() < 2 then return end
 	pending = true
 	C_Timer.After(0.3, function()
 		pending = false
@@ -290,6 +307,23 @@ end
 ---------------------------------------------------------------------------
 local filtering
 
+-- Names that count as "here": the zone texts plus the current map and its parents
+-- (so an area inside a city, such as a hall, still belongs to the city's zone)
+local function HereNames()
+	local names = {}
+	local function add(n) if n and n ~= "" then names[n] = true end end
+	add(GetRealZoneText())
+	add(GetZoneText())
+	local mapID = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+	for _ = 1, 6 do
+		local info = mapID and mapID > 0 and C_Map.GetMapInfo(mapID)
+		if not info then break end
+		add(info.name)
+		mapID = info.parentMapID
+	end
+	return names
+end
+
 local function ZoneFilter()
 	if filtering or not db.sort then return end
 	local hidden = db.zoneHidden
@@ -299,27 +333,30 @@ local function ZoneFilter()
 	hidden = hidden or {}
 	db.zoneHidden = hidden
 
-	local log, playerZone = ScanLog(), GetRealZoneText() or ""
+	ScanLog()
+	local here = HereNames()
+	-- true / false, or nil while the quest's zone is not known yet (the log is
+	-- empty right after a loading screen): then the quest is left as it is
 	local function InZone(id)
-		if not db.zoneOnly then return true end
-		local zone, entry = zoneCache[id], log[id]
-		if not zone and not entry then return true end   -- (nothing known: leave it be)
-		return (zone == playerZone) or (entry and entry.isOnMap) and true or false
+		if not db.zoneOnly or db.pinned[id] then return true end   -- (pinned quests are never hidden)
+		local zone = zoneCache[id]
+		if not zone then return nil end
+		return here[zone] and true or false
 	end
 
 	local out = {}
 	for i = 1, GetNumWatches() do
 		local id = WatchIDAt(i)
-		if id and not InZone(id) then out[#out + 1] = id end
+		if id and InZone(id) == false then out[#out + 1] = id end
 	end
 	for _, id in ipairs(out) do
 		hidden[id] = C_QuestLog.GetQuestWatchType(id) or true
 		C_QuestLog.RemoveQuestWatch(id)
 	end
 	for id, watchType in pairs(hidden) do
-		if not C_QuestLog.GetLogIndexForQuestID(id) then
+		if not OnQuest(id) then
 			hidden[id] = nil   -- (abandoned or turned in)
-		elseif InZone(id) and GetNumWatches() < MAX_WATCHES then
+		elseif InZone(id) == true and GetNumWatches() < MAX_WATCHES then
 			C_QuestLog.AddQuestWatch(id, watchType ~= true and watchType or nil)
 			hidden[id] = nil
 		end
@@ -334,6 +371,7 @@ zoneEvents:SetScript("OnEvent", ZoneFilter)
 local function ApplyZoneOnly()
 	if db.zoneOnly then
 		zoneEvents:RegisterEvent("ZONE_CHANGED_NEW_AREA")
+		zoneEvents:RegisterEvent("ZONE_CHANGED_INDOORS")
 		zoneEvents:RegisterEvent("PLAYER_REGEN_ENABLED")
 	else
 		zoneEvents:UnregisterAllEvents()
@@ -377,20 +415,20 @@ end
 ---------------------------------------------------------------------------
 
 local frame = CreateFrame("Frame")
-local WATCH_EVENTS = { "QUEST_LOG_UPDATE", "ZONE_CHANGED_NEW_AREA", "SUPER_TRACKING_CHANGED", "PLAYER_REGEN_ENABLED" }
+local WATCH_EVENTS = { "QUEST_LOG_UPDATE", "ZONE_CHANGED_NEW_AREA", "SUPER_TRACKING_CHANGED", "SUPER_TRACKED_QUEST_CHANGED", "PLAYER_REGEN_ENABLED" }
 local watching, ticker
 
 -- Called whenever the watch list or a setting changes
 local function Evaluate()
 	local n = GetNumWatches()
-	local want = n > 0 and (db.objectiveSound or (n > 1 and SortActive()))
+	local want = n > 0 and (db.objectiveSound or n > 1)
 	if want and not watching then
-		for _, e in ipairs(WATCH_EVENTS) do frame:RegisterEvent(e) end
+		for _, e in ipairs(WATCH_EVENTS) do pcall(frame.RegisterEvent, frame, e) end
 		watching = true
 	elseif not want and watching then
-		for _, e in ipairs(WATCH_EVENTS) do frame:UnregisterEvent(e) end
+		for _, e in ipairs(WATCH_EVENTS) do pcall(frame.UnregisterEvent, frame, e) end
 		watching = false
-		objectives, tried = {}, nil
+		objectives, lastKey = {}, nil
 		if waitingForMap then waitingForMap:Cancel() waitingForMap = nil end
 	end
 	-- Distance sorting follows you as you move: only ticks while it can matter
@@ -404,13 +442,33 @@ local function Evaluate()
 end
 
 local function Changed()
-	tried = nil
+	lastKey = nil
 	Evaluate()
 	RequestSync()
 	if ns.RefreshOptions then ns.RefreshOptions() end   -- (keeps the options panel in step with the menu)
 end
 
 function ns.GetDB() return db end
+
+local UpdatePinButtons
+
+-- Pinned quests are always tracked, sit at the top (under the focused quest) and
+-- are never hidden by Only Show Current Zone
+local function SetPinned(id, pinned)
+	if pinned then
+		db.pinned[id] = true
+		if C_QuestLog.GetQuestWatchType(id) == nil and GetNumWatches() < MAX_WATCHES then C_QuestLog.AddQuestWatch(id) end
+	else
+		db.pinned[id] = nil
+	end
+end
+
+local function PinChanged()
+	Changed()
+	if db.zoneOnly then ZoneFilter() end
+	Sync(true)   -- (a pin is applied at once, even with the map open)
+	if UpdatePinButtons then UpdatePinButtons() end
+end
 
 -- Every setting changes through here, from the sort menu or the options panel
 function ns.SetOption(key, value)
@@ -423,8 +481,9 @@ frame:SetScript("OnEvent", function(_, event)
 	if event == "QUEST_LOG_UPDATE" then
 		if db.objectiveSound then ScanObjectives() end
 		RequestSync()
-	elseif event == "SUPER_TRACKING_CHANGED" then
-		if db.focusFirst then RequestSync() end
+	elseif event == "SUPER_TRACKING_CHANGED" or event == "SUPER_TRACKED_QUEST_CHANGED" then
+		-- (focusing or unfocusing is a new situation; the drops caused by our own re-sort are not)
+		RequestSync()
 	else
 		RequestSync()
 	end
@@ -455,11 +514,14 @@ local function ShowMenu(owner)
 		root:CreateDivider()
 		root:CreateCheckbox("Current zone first", function() return db.currentZoneFirst end,
 			function() ns.SetOption("currentZoneFirst", not db.currentZoneFirst) end)
-		root:CreateCheckbox("Focused quest first", function() return db.focusFirst end,
-			function() ns.SetOption("focusFirst", not db.focusFirst) end)
 		root:CreateDivider()
 		root:CreateCheckbox("Only Show Current Zone", function() return db.zoneOnly end,
 			function() ns.SetOption("zoneOnly", not db.zoneOnly) end)
+		root:CreateButton("Unpin all quests", function()
+			wipe(db.pinned)
+			PinChanged()
+		end)
+		root:CreateDivider()
 		root:CreateCheckbox("Objective complete sound", function() return db.objectiveSound end,
 			function() ns.SetOption("objectiveSound", not db.objectiveSound) end)
 	end)
@@ -522,12 +584,137 @@ local function AttachHeaderButton(header)
 	if not b:IsShown() then b:Show() end
 end
 
+local function MakePinButton(parent)
+	local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+	b:SetSize(18, 18)
+	b:SetText("P")
+	b:SetFrameLevel(parent:GetFrameLevel() + 5)
+	b:SetScript("OnLeave", GameTooltip_Hide)
+	return b
+end
+
+-- Gold "P" while pinned
+local function PaintPin(b, pinned)
+	local fs = b:GetFontString()
+	if fs then fs:SetTextColor(1, pinned and 0.82 or 1, pinned and 0 or 1) end
+	b.pinned = pinned
+end
+
+local function PinTip(self, text)
+	GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+	GameTooltip:SetText(self.pinned and "Unpin" or "Pin")
+	GameTooltip:AddLine(text, 1, 1, 1, true)
+	GameTooltip:Show()
+end
+
+local function RowQuestID(row)
+	if row.questID then return row.questID end
+	local info = row.questLogIndex and C_QuestLog.GetInfo(row.questLogIndex)
+	return info and info.questID
+end
+
+-- "P" on a quest row of the map's quest log
+-- The row's tracking checkbox: found by its key name (the row's own layout isn't known here)
+local function TrackingCheckbox(row)
+	if row.QuestToggleCheck then return row.QuestToggleCheck end
+	for key, child in pairs(row) do
+		if type(key) == "string" and type(child) == "table" and child.GetObjectType and child.SetPoint
+			and key:lower():find("check", 1, true) and child ~= row.QuestTogglePin then
+			row.QuestToggleCheck = child
+			return child
+		end
+	end
+end
+
+local function AttachRowPin(row)
+	local b = row.QuestTogglePin
+	if not b then
+		b = MakePinButton(row)
+		b:SetScript("OnClick", function(self)
+			Click()
+			local id = RowQuestID(self:GetParent())
+			if id then
+				SetPinned(id, not db.pinned[id])
+				PinChanged()
+			end
+		end)
+		b:SetScript("OnEnter", function(self)
+			PinTip(self, "Pinned quests are always tracked, even when you change zone, and are shown at the top.")
+		end)
+		row.QuestTogglePin = b
+	end
+	-- Anchored to the tracking checkbox so it stays put whatever the quest text length
+	local check = TrackingCheckbox(row)
+	b:ClearAllPoints()
+	if check then
+		b:SetPoint("RIGHT", check, "LEFT", -2, 0)
+	else
+		b:SetPoint("LEFT", row, "LEFT", 0, 0)
+	end
+	local id = RowQuestID(row)
+	b:SetShown(id ~= nil)
+	PaintPin(b, id ~= nil and db.pinned[id] == true)
+end
+
+-- Objective tracker: a pinned quest shows a gold "P" left of its focus button; clicking it unpins
+local function UpdateTrackerPins()
+	local module = QuestObjectiveTracker
+	if not (module and module.usedBlocks) then return end
+	for _, blocks in pairs(module.usedBlocks) do
+		for _, block in pairs(blocks) do
+			local id = type(block) == "table" and (block.id or block.questID)
+			local poi = id and block.poiButton
+			local pin = block.QuestTogglePin
+			if id and poi and db.pinned[id] then
+				if not pin then
+					pin = MakePinButton(block)
+					pin:SetSize(16, 16)
+					pin:SetScript("OnClick", function(self)
+						Click()
+						local qid = self:GetParent().id or self:GetParent().questID
+						if qid then
+							SetPinned(qid, false)
+							PinChanged()
+						end
+					end)
+					pin:SetScript("OnEnter", function(self) PinTip(self, "Click to unpin this quest.") end)
+					block.QuestTogglePin = pin
+				end
+				pin:ClearAllPoints()
+				pin:SetPoint("RIGHT", poi, "LEFT", -2, 0)
+				pin:SetShown(poi:IsShown())
+				PaintPin(pin, true)
+			elseif pin then
+				pin:Hide()
+			end
+		end
+	end
+end
+
+local trackerHooked
+local function HookTracker()
+	if trackerHooked or not (QuestObjectiveTracker and QuestObjectiveTracker.Update) then return end
+	trackerHooked = true
+	hooksecurefunc(QuestObjectiveTracker, "Update", UpdateTrackerPins)
+end
+
+function UpdatePinButtons()
+	UpdateTrackerPins()
+	local scroll = QuestScrollFrame
+	if not scroll then return end
+	if scroll.titleFramePool and scroll.titleFramePool.EnumerateActive then
+		for row in scroll.titleFramePool:EnumerateActive() do AttachRowPin(row) end
+	end
+end
+
 local function UpdateHeaderButtons()
 	local pool = QuestScrollFrame and QuestScrollFrame.headerFramePool
-	if not (pool and pool.EnumerateActive) then return end
-	for header in pool:EnumerateActive() do
-		AttachHeaderButton(header)
+	if pool and pool.EnumerateActive then
+		for header in pool:EnumerateActive() do
+			AttachHeaderButton(header)
+		end
 	end
+	UpdatePinButtons()
 end
 
 local mapAttached
@@ -578,6 +765,7 @@ boot:SetScript("OnEvent", function(self, event)
 		for k, v in pairs(DEFAULTS) do
 			if db[k] == nil then db[k] = v end
 		end
+		db.pinned = db.pinned or {}
 		if not C_QuestLog.GetDistanceSqToQuest then
 			for i, s in ipairs(SORTS) do
 				if s.id == "distance" then tremove(SORTS, i) break end
@@ -588,11 +776,14 @@ boot:SetScript("OnEvent", function(self, event)
 	end
 	if event == "PLAYER_ENTERING_WORLD" then
 		ApplyZoneOnly()
+		-- the quest log is often not filled yet right after a loading screen
+		if db.zoneOnly then C_Timer.After(3, ZoneFilter) end
 		Evaluate()
 		if watching then RequestSync() end
 	end
 	AttachMap()
 	MakeSortButton()
+	HookTracker()
 	if mapAttached and sortButton then self:UnregisterEvent("ADDON_LOADED") end
 end)
 
@@ -612,7 +803,7 @@ SlashCmdList["QUESTTOGGLE"] = function(msg)
 	elseif msg == "options" then
 		ns.OpenOptions()
 	elseif msg == "now" then
-		tried = nil
+		lastKey = nil
 		Sync()
 	else
 		QuestToggle_Toggle()
