@@ -698,8 +698,62 @@ local function HookTracker()
 	hooksecurefunc(QuestObjectiveTracker, "Update", UpdateTrackerPins)
 end
 
+-- "P" in the upper right corner of an open quest card (map details, quest popup)
+local function MapDetails()
+	local q = QuestMapFrame
+	return q and ((q.QuestsFrame and q.QuestsFrame.DetailsFrame) or q.DetailsFrame)
+end
+
+local function CardQuestID(card)
+	if card == MapDetails() then
+		return QuestMapFrame_GetDetailQuestID and QuestMapFrame_GetDetailQuestID()
+	end
+	return card.questID
+end
+
+local function AttachCardPin(card)
+	if not card then return end
+	local b = card.QuestTogglePin
+	if not b then
+		b = MakePinButton(card)
+		b:SetFrameLevel(card:GetFrameLevel() + 20)
+		b:SetScript("OnClick", function(self)
+			Click()
+			local id = CardQuestID(self:GetParent())
+			if id then
+				SetPinned(id, not db.pinned[id])
+				PinChanged()
+			end
+		end)
+		b:SetScript("OnEnter", function(self)
+			PinTip(self, "Pinned quests are always tracked, even when you change zone, and are shown at the top.")
+		end)
+		card.QuestTogglePin = b
+	end
+	-- Same size as the row P, vertically centred on the card's Back button, at the right edge
+	local back = card.BackFrame and card.BackFrame.BackButton or card.BackButton
+	b:ClearAllPoints()
+	if back and back.GetWidth then
+		b:SetSize(18, 18)
+		b:SetPoint("RIGHT", card, "RIGHT", -6, 0)
+		b:SetPoint("TOP", back, "TOP", 0, -(back:GetHeight() - 18) / 2)
+		b:SetPoint("RIGHT", card, "RIGHT", -6, 0)
+	else
+		b:SetPoint("TOPRIGHT", card, "TOPRIGHT", -6, -6)
+	end
+	local id = card:IsShown() and CardQuestID(card)
+	b:SetShown(id and id > 0 or false)
+	PaintPin(b, id and db.pinned[id] == true or false)
+end
+
+local function UpdateCardPins()
+	AttachCardPin(MapDetails())
+	AttachCardPin(QuestLogPopupDetailFrame)
+end
+
 function UpdatePinButtons()
 	UpdateTrackerPins()
+	UpdateCardPins()
 	local scroll = QuestScrollFrame
 	if not scroll then return end
 	if scroll.titleFramePool and scroll.titleFramePool.EnumerateActive then
@@ -723,6 +777,10 @@ local function AttachMap()
 	if mapAttached or not parent then return end
 	mapAttached = true
 	if QuestLogQuests_Update then hooksecurefunc("QuestLogQuests_Update", UpdateHeaderButtons) end
+	for _, fn in ipairs({ "QuestMapFrame_ShowQuestDetails", "QuestMapFrame_CloseQuestDetails" }) do
+		if _G[fn] then hooksecurefunc(fn, UpdateCardPins) end
+	end
+	if QuestLogPopupDetailFrame then QuestLogPopupDetailFrame:HookScript("OnShow", UpdateCardPins) end
 	local b = CreateFrame("Button", "QuestToggleMapButton", parent, "UIPanelButtonTemplate")
 	b:SetSize(80, 22)
 	b:SetText("Toggle All")

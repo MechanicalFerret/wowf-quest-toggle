@@ -6,7 +6,7 @@ Quest Toggle is made for World of Warcraft Forever. It does four things.
 
 ## Pin
 
-A small **P** button sits on every quest in the map's quest log. A pinned quest (gold P) is:
+A small **P** button sits on every quest in the map's quest log and in the upper right corner of an open quest card. A pinned quest (gold P) is:
 
 - always tracked, even after you change zone (Only Show Current Zone never hides it, and Toggle All and the zone T buttons leave it tracked),
 - shown at the top of the tracker, below the focused quest.
