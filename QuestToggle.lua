@@ -324,6 +324,24 @@ local function HereNames()
 	return names
 end
 
+-- Quests with a marker on the current zone's map (or the maps around it, up to the
+-- continent): an Orgrimmar quest pointing into the Barrens counts in the Barrens too
+local function HereMarkers()
+	local ids = {}
+	if not (C_QuestLog.GetQuestsOnMap and C_Map and C_Map.GetBestMapForUnit) then return ids end
+	local mapID = C_Map.GetBestMapForUnit("player")
+	for _ = 1, 6 do
+		local info = mapID and mapID > 0 and C_Map.GetMapInfo(mapID)
+		if not info or (info.mapType or 3) < 3 then break end   -- (not continent or world)
+		local ok, list = pcall(C_QuestLog.GetQuestsOnMap, mapID)
+		for _, q in ipairs(ok and list or {}) do
+			if q.questID then ids[q.questID] = true end
+		end
+		mapID = info.parentMapID
+	end
+	return ids
+end
+
 local function ZoneFilter()
 	if filtering or not db.sort then return end
 	local hidden = db.zoneHidden
@@ -333,12 +351,13 @@ local function ZoneFilter()
 	hidden = hidden or {}
 	db.zoneHidden = hidden
 
-	ScanLog()
-	local here = HereNames()
+	local log = ScanLog()
+	local here, markers = HereNames(), HereMarkers()
 	-- true / false, or nil while the quest's zone is not known yet (the log is
 	-- empty right after a loading screen): then the quest is left as it is
 	local function InZone(id)
 		if not db.zoneOnly or db.pinned[id] then return true end   -- (pinned quests are never hidden)
+		if markers[id] or (log[id] and log[id].isOnMap) then return true end
 		local zone = zoneCache[id]
 		if not zone then return nil end
 		return here[zone] and true or false
