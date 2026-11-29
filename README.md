@@ -19,6 +19,7 @@ A small **S** button on the Quests header of the objective tracker opens the sor
 - **Sort:** Off, by Zone, by Level, by Level (reversed), by Title, by Distance.
 - **Completed quests:** keep in place, at the top, or at the bottom.
 - **Current zone first** (zone sort) and **Focused quest first**.
+- **Only Show Current Zone:** untracks quests from other zones and tracks them again when you enter their zone or turn the option off. While it is on, any quest tracked outside its zone is hidden the same way.
 - Shortcuts: `/qt zone|level|levelreversed|title|distance|off`, and `/qt now` to re-sort immediately.
 - Not done during combat, or while the world map is open (re-sorted afterwards). A quest never seen under a zone header sorts last in a zone sort.
 
@@ -28,7 +29,7 @@ Plays the game's own quest sound when an objective of a tracked quest is finishe
 
 ## Performance
 
-While no quest is tracked (or sorting and the sound are both off), the quest log, zone and focus events and the distance timer are all unregistered or stopped. Nothing runs until a quest is tracked again.
+While no quest is tracked (or sorting and the sound are both off), the quest log, zone and focus events and the distance timer are all unregistered or stopped. Nothing runs until a quest is tracked again. Only Show Current Zone adds a zone-change listener, and only while it is on.
 
 Settings are saved in `QuestToggleDB`.
 

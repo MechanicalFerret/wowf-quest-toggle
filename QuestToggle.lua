@@ -33,6 +33,7 @@ local DEFAULTS = {
 	sortCompleted = "none",
 	currentZoneFirst = true,
 	focusFirst = true,
+	zoneOnly = false,
 	objectiveSound = true,
 }
 
@@ -282,6 +283,64 @@ local function RequestSync()
 end
 
 ---------------------------------------------------------------------------
+-- Only show the current zone: quests of other zones are untracked and
+-- remembered (db.zoneHidden), then tracked again when you enter their zone
+-- or turn the option off.
+---------------------------------------------------------------------------
+local filtering
+
+local function ZoneFilter()
+	if filtering or not db.sort then return end
+	local hidden = db.zoneHidden
+	if not db.zoneOnly and not (hidden and next(hidden)) then return end
+	if InCombatLockdown() then return end   -- (PLAYER_REGEN_ENABLED retries)
+	filtering = true
+	hidden = hidden or {}
+	db.zoneHidden = hidden
+
+	local log, playerZone = ScanLog(), GetRealZoneText() or ""
+	local function InZone(id)
+		if not db.zoneOnly then return true end
+		local zone, entry = zoneCache[id], log[id]
+		if not zone and not entry then return true end   -- (nothing known: leave it be)
+		return (zone == playerZone) or (entry and entry.isOnMap) and true or false
+	end
+
+	local out = {}
+	for i = 1, GetNumWatches() do
+		local id = WatchIDAt(i)
+		if id and not InZone(id) then out[#out + 1] = id end
+	end
+	for _, id in ipairs(out) do
+		hidden[id] = C_QuestLog.GetQuestWatchType(id) or true
+		C_QuestLog.RemoveQuestWatch(id)
+	end
+	for id, watchType in pairs(hidden) do
+		if not C_QuestLog.GetLogIndexForQuestID(id) then
+			hidden[id] = nil   -- (abandoned or turned in)
+		elseif InZone(id) and GetNumWatches() < MAX_WATCHES then
+			C_QuestLog.AddQuestWatch(id, watchType ~= true and watchType or nil)
+			hidden[id] = nil
+		end
+	end
+	filtering = false
+end
+
+local zoneEvents = CreateFrame("Frame")
+zoneEvents:SetScript("OnEvent", ZoneFilter)
+
+-- The zone events are only registered while the option is on
+local function ApplyZoneOnly()
+	if db.zoneOnly then
+		zoneEvents:RegisterEvent("ZONE_CHANGED_NEW_AREA")
+		zoneEvents:RegisterEvent("PLAYER_REGEN_ENABLED")
+	else
+		zoneEvents:UnregisterAllEvents()
+	end
+	ZoneFilter()
+end
+
+---------------------------------------------------------------------------
 -- Objective complete sound
 ---------------------------------------------------------------------------
 
@@ -388,6 +447,8 @@ local function ShowMenu(owner)
 		root:CreateCheckbox("Focused quest first", function() return db.focusFirst end,
 			function() db.focusFirst = not db.focusFirst Changed() end)
 		root:CreateDivider()
+		root:CreateCheckbox("Only Show Current Zone", function() return db.zoneOnly end,
+			function() db.zoneOnly = not db.zoneOnly ApplyZoneOnly() Changed() end)
 		root:CreateCheckbox("Objective complete sound", function() return db.objectiveSound end,
 			function() db.objectiveSound = not db.objectiveSound Changed() end)
 	end)
@@ -495,6 +556,7 @@ boot:RegisterEvent("QUEST_WATCH_LIST_CHANGED")   -- (always: a watch added wakes
 boot:SetScript("OnEvent", function(self, event)
 	if event == "QUEST_WATCH_LIST_CHANGED" then
 		if not db.sort then return end   -- (not logged in yet)
+		if db.zoneOnly then ZoneFilter() end
 		Evaluate()
 		if watching then RequestSync() end
 		return
@@ -513,6 +575,7 @@ boot:SetScript("OnEvent", function(self, event)
 		end
 	end
 	if event == "PLAYER_ENTERING_WORLD" then
+		ApplyZoneOnly()
 		Evaluate()
 		if watching then RequestSync() end
 	end
