@@ -1,6 +1,6 @@
 # Quest Toggle
 
-> **Credit:** the sorting and objective-sound features were inspired by and referenced from **Improved Forever: Quest Tracker**, the quest sorting module of [Improved Forever](https://github.com/markgravity/ImprovedForever) by markg ([Quest Tracker on CurseForge](https://www.curseforge.com/projects/1736883)). The sound is the game's own (`UI_QUEST_ROLLING_FORWARD_01`), which Improved Forever also plays. No code was copied; Quest Toggle is written from scratch and works standalone. Thank you to markg for the original idea.
+> **Credit:** the sorting and objective-sound features were inspired by and referenced from **Improved Forever: Quest Tracker**, the quest sorting module of [Improved Forever](https://github.com/markgravity/ImprovedForever) by markg ([Quest Tracker on CurseForge](https://www.curseforge.com/projects/1736883)).
 
 Quest Toggle is made for World of Warcraft Forever. It does four things.
 
