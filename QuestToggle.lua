@@ -33,7 +33,6 @@ local DEFAULTS = {
 	sort = "zone",
 	sortCompleted = "none",
 	currentZoneFirst = true,
-	zoneOnly = false,
 	objectiveSound = true,
 }
 
@@ -78,7 +77,6 @@ end
 
 -- Any watched quest in the list turns them all off; none watched turns them all on
 local function ToggleIDs(ids, label)
-	if db.zoneOnly then Print("unavailable while Only Show Current Zone is on.") return end   -- (that option decides what is tracked)
 	local watched = {}
 	for _, id in ipairs(ids) do
 		if C_QuestLog.GetQuestWatchType(id) ~= nil then watched[#watched + 1] = id end
@@ -214,7 +212,6 @@ local function Describe(id, order, log, playerZone, byDistance)
 	}
 end
 
-local syncing   -- (our own re-adds fire watch events: the zone filter ignores them)
 local lastKey, lastTime = nil, 0   -- the last order applied: an order the game doesn't take isn't retried at once
 local waitingForMap
 
@@ -280,14 +277,12 @@ local function Sync(now)
 	if key == lastKey and t - lastTime < 2 then return end
 	lastKey, lastTime = key, t
 
-	syncing = true
 	for i = last, 1, -1 do
 		local id = target[i]
 		local watchType = C_QuestLog.GetQuestWatchType and C_QuestLog.GetQuestWatchType(id)
 		C_QuestLog.RemoveQuestWatch(id)
 		C_QuestLog.AddQuestWatch(id, watchType)
 	end
-	syncing = false
 
 	-- The game drops the focus of a quest whose watch is removed: restore it
 	if focused then
@@ -311,108 +306,17 @@ local function RequestSync()
 	end)
 end
 
----------------------------------------------------------------------------
--- Only show the current zone: quests of other zones are untracked and
--- remembered (db.zoneHidden), then tracked again when you enter their zone
--- or turn the option off.
----------------------------------------------------------------------------
-local filtering
-local UpdateToggleButtons
-
--- Names that count as "here": the zone texts plus the current map and its parents
--- (so an area inside a city, such as a hall, still belongs to the city's zone)
-local function HereNames()
-	local names = {}
-	local function add(n) if n and n ~= "" then names[n] = true end end
-	add(GetRealZoneText())
-	add(GetZoneText())
-	local mapID = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
-	for _ = 1, 6 do
-		local info = mapID and mapID > 0 and C_Map.GetMapInfo(mapID)
-		if not info then break end
-		add(info.name)
-		mapID = info.parentMapID
-	end
-	return names
-end
-
--- Quests with a marker on the current zone's map (or the maps around it, up to the
--- continent): an Orgrimmar quest pointing into the Barrens counts in the Barrens too
-local function HereMarkers()
-	local ids = {}
-	if not (C_QuestLog.GetQuestsOnMap and C_Map and C_Map.GetBestMapForUnit) then return ids end
-	local mapID = C_Map.GetBestMapForUnit("player")
-	for _ = 1, 6 do
-		local info = mapID and mapID > 0 and C_Map.GetMapInfo(mapID)
-		if not info or (info.mapType or 3) < 3 then break end   -- (not continent or world)
-		local ok, list = pcall(C_QuestLog.GetQuestsOnMap, mapID)
-		for _, q in ipairs(ok and list or {}) do
-			if q.questID then ids[q.questID] = true end
-		end
-		mapID = info.parentMapID
-	end
-	return ids
-end
-
-local function ZoneFilter()
-	if filtering or syncing or not db.sort then return end
+-- A quest an earlier version hid for the removed zone-only option is tracked again
+local function RestoreHidden()
+	if InCombatLockdown() then return end
 	local hidden = db.zoneHidden
-	if not db.zoneOnly and not (hidden and next(hidden)) then return end
-	if InCombatLockdown() then return end   -- (PLAYER_REGEN_ENABLED retries)
-	filtering = true
-	hidden = hidden or {}
-	db.zoneHidden = hidden
-
-	ScanLog()
-	local here, markers = HereNames()
-	local focused = FocusedQuestID()
-	-- true / false, or nil while the quest's zone is not known yet (the log is
-	-- empty right after a loading screen): then the quest is left as it is
-	local function InZone(id)
-		if not db.zoneOnly or db.pinned[id] or id == focused then return true end   -- (pinned and focused quests are never hidden)
-		local zone = zoneCache[id]
-		if zone and here[zone] then return true end
-		markers = markers or HereMarkers()   -- (only looked up when a quest isn't plainly here)
-		if markers[id] then return true end
-		if zone then return false end
-		return nil   -- (zone not known yet)
-	end
-
-	local out = {}
-	for i = 1, GetNumWatches() do
-		local id = WatchIDAt(i)
-		if id and InZone(id) == false then out[#out + 1] = id end
-	end
-	for _, id in ipairs(out) do
-		hidden[id] = C_QuestLog.GetQuestWatchType(id) or true
-		C_QuestLog.RemoveQuestWatch(id)
-	end
+	db.zoneHidden, db.zoneOnly = nil, nil
+	if not hidden then return end
 	for id, watchType in pairs(hidden) do
-		if not OnQuest(id) then
-			hidden[id] = nil   -- (abandoned or turned in)
-		elseif InZone(id) == true and GetNumWatches() < MAX_WATCHES then
+		if OnQuest(id) and GetNumWatches() < MAX_WATCHES then
 			C_QuestLog.AddQuestWatch(id, watchType ~= true and watchType or nil)
-			hidden[id] = nil
 		end
 	end
-	filtering = false
-end
-
-local zoneEvents = CreateFrame("Frame")
-zoneEvents:SetScript("OnEvent", ZoneFilter)
-
--- The zone events are only registered while the option is on
-local function ApplyZoneOnly()
-	if db.zoneOnly then
-		zoneEvents:RegisterEvent("ZONE_CHANGED_NEW_AREA")
-		zoneEvents:RegisterEvent("ZONE_CHANGED_INDOORS")
-		zoneEvents:RegisterEvent("PLAYER_REGEN_ENABLED")
-		pcall(zoneEvents.RegisterEvent, zoneEvents, "SUPER_TRACKING_CHANGED")
-		pcall(zoneEvents.RegisterEvent, zoneEvents, "SUPER_TRACKED_QUEST_CHANGED")
-	else
-		zoneEvents:UnregisterAllEvents()
-	end
-	ZoneFilter()
 end
 
 ---------------------------------------------------------------------------
@@ -481,7 +385,6 @@ local function Changed()
 	lastKey = nil
 	Evaluate()
 	RequestSync()
-	if UpdateToggleButtons then UpdateToggleButtons() end
 	if ns.RefreshOptions then ns.RefreshOptions() end   -- (keeps the options panel in step with the menu)
 end
 
@@ -489,8 +392,7 @@ function ns.GetDB() return db end
 
 local UpdatePinButtons
 
--- Pinned quests are always tracked, sit at the top (under the focused quest) and
--- are never hidden by Only Show Current Zone
+-- Pinned quests are always tracked and sit at the top, under the focused quest
 local function SetPinned(id, pinned)
 	if pinned then
 		db.pinned[id] = true
@@ -502,15 +404,76 @@ end
 
 local function PinChanged()
 	Changed()
-	if db.zoneOnly then ZoneFilter() end
 	Sync(true)   -- (a pin is applied at once, even with the map open)
 	if UpdatePinButtons then UpdatePinButtons() end
+end
+
+-- Track Zone: untrack everything except pinned quests, then track the quests of the
+-- current zone: those under the zone's header or with a marker on the zone's map
+local function HereNames()
+	local names = {}
+	local function add(n) if n and n ~= "" then names[n] = true end end
+	add(GetRealZoneText())
+	add(GetZoneText())
+	local mapID = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+	for _ = 1, 6 do
+		local info = mapID and mapID > 0 and C_Map.GetMapInfo(mapID)
+		if not info then break end
+		add(info.name)
+		mapID = info.parentMapID
+	end
+	return names
+end
+
+-- Quests with a marker on the current zone's map (the continent is not included)
+local function HereMarkers()
+	local ids = {}
+	if not (C_QuestLog.GetQuestsOnMap and C_Map and C_Map.GetBestMapForUnit) then return ids end
+	local mapID = C_Map.GetBestMapForUnit("player")
+	for _ = 1, 6 do
+		local info = mapID and mapID > 0 and C_Map.GetMapInfo(mapID)
+		if not info or (info.mapType or 3) < 3 then break end
+		local ok, list = pcall(C_QuestLog.GetQuestsOnMap, mapID)
+		for _, q in ipairs(ok and list or {}) do
+			if q.questID then ids[q.questID] = true end
+		end
+		mapID = info.parentMapID
+	end
+	return ids
+end
+
+local function TrackZone()
+	if InCombatLockdown() then Print("not in combat.") return end
+	local log = ScanLog()
+	local here, markers = HereNames(), HereMarkers()
+	local wanted = {}
+	for id, entry in pairs(log) do
+		if not entry.isHidden and OnQuest(id) and (markers[id] or here[zoneCache[id] or ""]) then wanted[id] = true end
+	end
+	for id in pairs(markers) do
+		if OnQuest(id) then wanted[id] = true end
+	end
+	for i = GetNumWatches(), 1, -1 do
+		local id = WatchIDAt(i)
+		if id and not db.pinned[id] then C_QuestLog.RemoveQuestWatch(id) end
+	end
+	local added = 0
+	for id in pairs(wanted) do
+		if GetNumWatches() >= MAX_WATCHES then break end
+		if C_QuestLog.GetQuestWatchType(id) == nil then
+			C_QuestLog.AddQuestWatch(id)
+			added = added + 1
+		end
+	end
+	Changed()
+	Sync(true)
+	if UpdatePinButtons then UpdatePinButtons() end
+	Print(("tracking %d quest%s in this zone."):format(added, added == 1 and "" or "s"))
 end
 
 -- Every setting changes through here, from the sort menu or the options panel
 function ns.SetOption(key, value)
 	db[key] = value
-	if key == "zoneOnly" then ApplyZoneOnly() end
 	Changed()
 end
 
@@ -545,8 +508,6 @@ local function ShowMenu(owner)
 		root:CreateCheckbox("Current zone first", function() return db.currentZoneFirst end,
 			function() ns.SetOption("currentZoneFirst", not db.currentZoneFirst) end)
 		root:CreateDivider()
-		root:CreateCheckbox("Only Show Current Zone", function() return db.zoneOnly end,
-			function() ns.SetOption("zoneOnly", not db.zoneOnly) end)
 		root:CreateButton("Unpin all quests", function()
 			wipe(db.pinned)
 			PinChanged()
@@ -582,6 +543,24 @@ local function MakeSortButton()
 	end)
 	b:SetScript("OnLeave", GameTooltip_Hide)
 	sortButton = b
+
+	local z = CreateFrame("Button", "QuestToggleZoneButton", header, "UIPanelButtonTemplate")
+	z:SetSize(24, 18)
+	z:SetText("TZ")
+	z:SetFrameLevel(header:GetFrameLevel() + 5)
+	z:SetPoint("RIGHT", b, "LEFT", -2, 0)
+	z:RegisterForClicks("LeftButtonUp")
+	z:SetScript("OnClick", function()
+		Click()
+		TrackZone()
+	end)
+	z:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+		GameTooltip:SetText("Track Zone")
+		GameTooltip:AddLine("Untracks everything except pinned quests, then tracks the quests of your current zone.", 1, 1, 1, true)
+		GameTooltip:Show()
+	end)
+	z:SetScript("OnLeave", GameTooltip_Hide)
 end
 
 ---------------------------------------------------------------------------
@@ -591,7 +570,7 @@ end
 local function ToggleTip(self, text)
 	GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 	GameTooltip:SetText("Quest Toggle")
-	GameTooltip:AddLine(db.zoneOnly and "Unavailable while Only Show Current Zone is on." or text, 1, 1, 1, true)
+	GameTooltip:AddLine(text, 1, 1, 1, true)
 	GameTooltip:Show()
 end
 
@@ -614,23 +593,7 @@ local function AttachHeaderButton(header)
 		header.QuestToggleT = b
 	end
 	if not b:IsShown() then b:Show() end
-	b:SetEnabled(not db.zoneOnly)
 end
-
-local mapButton
-
--- The track/untrack buttons are off while Only Show Current Zone is on
-function UpdateToggleButtons()
-	local enabled = not db.zoneOnly
-	if mapButton then mapButton:SetEnabled(enabled) end
-	local pool = QuestScrollFrame and QuestScrollFrame.headerFramePool
-	if pool and pool.EnumerateActive then
-		for header in pool:EnumerateActive() do
-			if header.QuestToggleT then header.QuestToggleT:SetEnabled(enabled) end
-		end
-	end
-end
-
 
 local function MakePinButton(parent)
 	local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
@@ -849,8 +812,6 @@ local function AttachMap()
 	end)
 	b:SetScript("OnEnter", function(self) ToggleTip(self, "Track or untrack all quests.") end)
 	b:SetScript("OnLeave", GameTooltip_Hide)
-	mapButton = b
-	UpdateToggleButtons()
 end
 
 ---------------------------------------------------------------------------
@@ -865,7 +826,6 @@ boot:RegisterEvent("QUEST_WATCH_LIST_CHANGED")   -- (always: a watch added wakes
 boot:SetScript("OnEvent", function(self, event)
 	if event == "QUEST_WATCH_LIST_CHANGED" then
 		if not db.sort then return end   -- (not logged in yet)
-		if db.zoneOnly then ZoneFilter() end
 		Evaluate()
 		if watching then RequestSync() end
 		return
@@ -886,9 +846,7 @@ boot:SetScript("OnEvent", function(self, event)
 		ns.BuildOptions()
 	end
 	if event == "PLAYER_ENTERING_WORLD" then
-		ApplyZoneOnly()
-		-- the quest log is often not filled yet right after a loading screen
-		if db.zoneOnly then C_Timer.After(3, ZoneFilter) end
+		if db.zoneOnly ~= nil or db.zoneHidden then C_Timer.After(3, RestoreHidden) end   -- (the log is filled late)
 		Evaluate()
 		if watching then RequestSync() end
 	end
