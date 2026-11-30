@@ -78,6 +78,7 @@ end
 
 -- Any watched quest in the list turns them all off; none watched turns them all on
 local function ToggleIDs(ids, label)
+	if db.zoneOnly then Print("unavailable while Only Show Current Zone is on.") return end   -- (that option decides what is tracked)
 	local watched = {}
 	for _, id in ipairs(ids) do
 		if C_QuestLog.GetQuestWatchType(id) ~= nil then watched[#watched + 1] = id end
@@ -213,6 +214,7 @@ local function Describe(id, order, log, playerZone, byDistance)
 	}
 end
 
+local syncing   -- (our own re-adds fire watch events: the zone filter ignores them)
 local lastKey, lastTime = nil, 0   -- the last order applied: an order the game doesn't take isn't retried at once
 local waitingForMap
 
@@ -278,12 +280,14 @@ local function Sync(now)
 	if key == lastKey and t - lastTime < 2 then return end
 	lastKey, lastTime = key, t
 
+	syncing = true
 	for i = last, 1, -1 do
 		local id = target[i]
 		local watchType = C_QuestLog.GetQuestWatchType and C_QuestLog.GetQuestWatchType(id)
 		C_QuestLog.RemoveQuestWatch(id)
 		C_QuestLog.AddQuestWatch(id, watchType)
 	end
+	syncing = false
 
 	-- The game drops the focus of a quest whose watch is removed: restore it
 	if focused then
@@ -313,6 +317,7 @@ end
 -- or turn the option off.
 ---------------------------------------------------------------------------
 local filtering
+local UpdateToggleButtons
 
 -- Names that count as "here": the zone texts plus the current map and its parents
 -- (so an area inside a city, such as a hall, still belongs to the city's zone)
@@ -350,7 +355,7 @@ local function HereMarkers()
 end
 
 local function ZoneFilter()
-	if filtering or not db.sort then return end
+	if filtering or syncing or not db.sort then return end
 	local hidden = db.zoneHidden
 	if not db.zoneOnly and not (hidden and next(hidden)) then return end
 	if InCombatLockdown() then return end   -- (PLAYER_REGEN_ENABLED retries)
@@ -358,18 +363,19 @@ local function ZoneFilter()
 	hidden = hidden or {}
 	db.zoneHidden = hidden
 
-	local log = ScanLog()
+	ScanLog()
 	local here, markers = HereNames()
+	local focused = FocusedQuestID()
 	-- true / false, or nil while the quest's zone is not known yet (the log is
 	-- empty right after a loading screen): then the quest is left as it is
 	local function InZone(id)
-		if not db.zoneOnly or db.pinned[id] then return true end   -- (pinned quests are never hidden)
+		if not db.zoneOnly or db.pinned[id] or id == focused then return true end   -- (pinned and focused quests are never hidden)
 		local zone = zoneCache[id]
 		if zone and here[zone] then return true end
-		if log[id] and log[id].isOnMap then return true end
 		markers = markers or HereMarkers()   -- (only looked up when a quest isn't plainly here)
 		if markers[id] then return true end
-		return zone and false or nil
+		if zone then return false end
+		return nil   -- (zone not known yet)
 	end
 
 	local out = {}
@@ -401,6 +407,8 @@ local function ApplyZoneOnly()
 		zoneEvents:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 		zoneEvents:RegisterEvent("ZONE_CHANGED_INDOORS")
 		zoneEvents:RegisterEvent("PLAYER_REGEN_ENABLED")
+		pcall(zoneEvents.RegisterEvent, zoneEvents, "SUPER_TRACKING_CHANGED")
+		pcall(zoneEvents.RegisterEvent, zoneEvents, "SUPER_TRACKED_QUEST_CHANGED")
 	else
 		zoneEvents:UnregisterAllEvents()
 	end
@@ -473,6 +481,7 @@ local function Changed()
 	lastKey = nil
 	Evaluate()
 	RequestSync()
+	if UpdateToggleButtons then UpdateToggleButtons() end
 	if ns.RefreshOptions then ns.RefreshOptions() end   -- (keeps the options panel in step with the menu)
 end
 
@@ -579,6 +588,13 @@ end
 -- Map quest log buttons
 ---------------------------------------------------------------------------
 
+local function ToggleTip(self, text)
+	GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+	GameTooltip:SetText("Quest Toggle")
+	GameTooltip:AddLine(db.zoneOnly and "Unavailable while Only Show Current Zone is on." or text, 1, 1, 1, true)
+	GameTooltip:Show()
+end
+
 local function AttachHeaderButton(header)
 	local b = header.QuestToggleT
 	if not b then
@@ -593,17 +609,28 @@ local function AttachHeaderButton(header)
 			local title = h.ButtonText and h.ButtonText:GetText() or h.Text and h.Text:GetText()
 			ToggleIDs(QuestIDs(h.questLogIndex, title, true), title or "category")
 		end)
-		b:SetScript("OnEnter", function(self)
-			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-			GameTooltip:SetText("Quest Toggle")
-			GameTooltip:AddLine("Track or untrack quests in this category.", 1, 1, 1)
-			GameTooltip:Show()
-		end)
+		b:SetScript("OnEnter", function(self) ToggleTip(self, "Track or untrack quests in this category.") end)
 		b:SetScript("OnLeave", GameTooltip_Hide)
 		header.QuestToggleT = b
 	end
 	if not b:IsShown() then b:Show() end
+	b:SetEnabled(not db.zoneOnly)
 end
+
+local mapButton
+
+-- The track/untrack buttons are off while Only Show Current Zone is on
+function UpdateToggleButtons()
+	local enabled = not db.zoneOnly
+	if mapButton then mapButton:SetEnabled(enabled) end
+	local pool = QuestScrollFrame and QuestScrollFrame.headerFramePool
+	if pool and pool.EnumerateActive then
+		for header in pool:EnumerateActive() do
+			if header.QuestToggleT then header.QuestToggleT:SetEnabled(enabled) end
+		end
+	end
+end
+
 
 local function MakePinButton(parent)
 	local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
@@ -820,13 +847,10 @@ local function AttachMap()
 		Click()
 		QuestToggle_Toggle(...)
 	end)
-	b:SetScript("OnEnter", function(self)
-		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-		GameTooltip:SetText("Quest Toggle")
-		GameTooltip:AddLine("Track or untrack all quests.", 1, 1, 1)
-		GameTooltip:Show()
-	end)
+	b:SetScript("OnEnter", function(self) ToggleTip(self, "Track or untrack all quests.") end)
 	b:SetScript("OnLeave", GameTooltip_Hide)
+	mapButton = b
+	UpdateToggleButtons()
 end
 
 ---------------------------------------------------------------------------

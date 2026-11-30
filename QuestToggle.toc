@@ -1,7 +1,7 @@
 ## Interface: 16001, 16002, 16003, 16100, 16101, 16200
 ## Title: Quest Toggle
 ## Notes: Track or untrack every quest at once (map quest log), keep tracked quests sorted by zone, level, title or distance, and play a sound when an objective completes.
-## Version: 1.4.3
+## Version: 1.4.4
 ## SavedVariables: QuestToggleDB
 ## OptionalDeps: Blizzard_WorldMap
 
