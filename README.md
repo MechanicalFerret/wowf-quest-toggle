@@ -7,7 +7,7 @@ Quest tracking tools for World of Warcraft Forever.
 ## Features
 
 - **Toggle All:** one button in the map's quest log tracks or untracks every quest. A **T** button on each zone header does the same for that zone. (`/qt`)
-- **Track Zone:** a **TZ** button next to **S** on the tracker untracks everything except pinned quests, then tracks the quests of your current zone (under the zone's heading or with a marker in it).
+- **Track Zone:** a **TZ** button next to **S** on the tracker, or **Toggle Zone** in the map's quest log, untracks everything except pinned quests, then tracks the quests of your current zone (under the zone's heading or with a marker in it).
 - **Pin:** a pin button on each quest in the log, in the objective tracker and on an open quest card. Pinned quests stay tracked and stay at the top of the tracker.
 - **Sort:** an **S** button on the tracker's Quests header sorts tracked quests by zone, level, title or distance. Completed quests can stay in place, go to the top or go to the bottom. The focused quest is always first, then pinned quests, then the rest. (`/qt sort`)
 - **Objective sound:** plays a sound when a quest objective is completed.

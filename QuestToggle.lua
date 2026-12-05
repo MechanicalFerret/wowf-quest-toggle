@@ -814,6 +814,19 @@ local function AttachMap()
 	end)
 	b:SetScript("OnEnter", function(self) ToggleTip(self, "Track or untrack all quests.") end)
 	b:SetScript("OnLeave", GameTooltip_Hide)
+
+	local z = CreateFrame("Button", "QuestToggleMapZoneButton", parent, "UIPanelButtonTemplate")
+	z:SetSize(90, 22)
+	z:SetText("Toggle Zone")
+	z:SetFrameStrata("HIGH")
+	z:SetFrameLevel(parent:GetFrameLevel() + 50)
+	z:SetPoint("RIGHT", b, "LEFT", -4, 0)
+	z:SetScript("OnClick", function()
+		Click()
+		TrackZone()
+	end)
+	z:SetScript("OnEnter", function(self) ToggleTip(self, "Untracks everything except pinned quests, then tracks the quests of your current zone.") end)
+	z:SetScript("OnLeave", GameTooltip_Hide)
 end
 
 ---------------------------------------------------------------------------
