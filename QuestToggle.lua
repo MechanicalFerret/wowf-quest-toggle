@@ -242,7 +242,7 @@ local function Describe(id, order, log, here, markers, byDistance)
 	}
 end
 
-local lastKey, lastTime = nil, 0   -- the last order applied: an order the game doesn't take isn't retried at once
+local lastKey, lastTime, tries = nil, 0, 0   -- the last order applied and how often in a row: an order the game doesn't take isn't retried endlessly
 local syncing, retrying   -- (syncing: our own re-adds are running; retrying: a delayed re-check is queued)
 
 local function Sync(now)
@@ -298,6 +298,8 @@ local function Sync(now)
 	end
 	if not last then return end
 	local key, t = concat(target, ","), GetTime()
+	if key ~= lastKey then tries = 0 end
+	if key == lastKey and tries >= 3 then return end   -- (the game won't take this order: stop rebuilding the tracker)
 	if key == lastKey and t - lastTime < 2 then
 		-- The game hasn't taken the last order yet: look again once the guard has passed,
 		-- otherwise nothing would wake the sort until the next unrelated event
@@ -310,15 +312,18 @@ local function Sync(now)
 		end
 		return
 	end
-	lastKey, lastTime = key, t
+	lastKey, lastTime, tries = key, t, tries + 1
 
 	syncing = true
-	for i = last, 1, -1 do
-		local id = target[i]
-		local watchType = C_QuestLog.GetQuestWatchType and C_QuestLog.GetQuestWatchType(id)
-		C_QuestLog.RemoveQuestWatch(id)
-		C_QuestLog.AddQuestWatch(id, watchType)
-	end
+	-- (protected: an error must never leave `syncing` set, which would stop all later sorting)
+	pcall(function()
+		for i = last, 1, -1 do
+			local id = target[i]
+			local watchType = C_QuestLog.GetQuestWatchType and C_QuestLog.GetQuestWatchType(id)
+			C_QuestLog.RemoveQuestWatch(id)
+			C_QuestLog.AddQuestWatch(id, watchType)
+		end
+	end)
 	syncing = false
 	if not retrying then   -- (look once more when the game has settled: our own events were ignored)
 		retrying = true
@@ -477,7 +482,7 @@ function ns.SetOption(key, value)
 end
 
 frame:SetScript("OnEvent", function(_, event)
-	if event == "QUEST_LOG_UPDATE" and db.objectiveSound then ScanObjectives() end
+	if event == "QUEST_LOG_UPDATE" and db.objectiveSound then pcall(ScanObjectives) end
 	if event ~= "QUEST_WATCH_LIST_CHANGED" or not syncing then RequestSync() end   -- (not for our own re-adds)
 end)
 
